@@ -22,30 +22,57 @@ def elev_deg(D, h, n):
     th = D / (n * R)
     return np.degrees(np.arctan2(np.cos(th / 2) - R / (R + h), np.sin(th / 2)))
 
+EDGE_BIN_US = 10.0      # katlama kutusu
+EDGE_SIGMA_US = 150.0   # kenar türevi için Gauss eşleşik filtre (zaman sabitli). Sentetik testte std 50→19 µs.
+
+def _mode_peaks_coarse(d, period, rel, win, search, tone):
+    nb = int(round(period / 50e-6)); dt = period / nb
+    prof, _, _ = pulse.fold_profile(d, period, nb, tone=tone)
+    t50, snr, q = pulse.leading_edge(prof, period, 0.5, search=search)
+    if t50 is None: return [], snr
+    k = np.convolve(np.r_[q[-8:], q, q[:8]], np.hanning(9) / np.hanning(9).sum(), 'same')[8:-8]
+    dq = np.gradient(k); i50 = int(t50 / dt)
+    lo, hi = i50 + int(win[0] / dt), i50 + int(win[1] / dt)
+    if search is not None: lo = max(lo, int(search[0] / dt) - 2)
+    idx = np.arange(lo, hi) % nb; seg = dq[idx]
+    pk, _ = signal.find_peaks(seg, height=rel * seg.max(), distance=int(0.25e-3 / dt))
+    out = []
+    for p in pk:
+        a, b, c = seg[max(p - 1, 0)], seg[p], seg[min(p + 1, len(seg) - 1)]
+        den = a - 2 * b + c; off = 0.5 * (a - c) / den if den != 0 else 0
+        out.append(dict(t=float(((idx[p] + off) % nb) * dt), w=float(seg[p] / seg.max())))
+    out.sort(key=lambda x: x['t'])
+    return out, float(snr)
+
 def mode_peaks(d, period=0.1, nb=None, rel=0.18, win=(-2.5e-3, 2.5e-3), search=None):
-    """Katlanmış zarfın türevindeki tepeler = ayrı yolların varış anları (periyot içi, s)."""
-    nb = nb or int(round(period / 50e-6))   # 50 µs/bin
+    """Katlanmış zarfın türevindeki tepeler = ayrı yolların varış anları (periyot içi, s).
+    İnce kutular (10 µs) + zaman sabitli Gauss türev filtresi; kenar araması ayrı (100 µs) yumuşatılmış profilde."""
+    from scipy.ndimage import gaussian_filter1d
+    nb = nb or int(round(period / (EDGE_BIN_US * 1e-6)))
+    dt = period / nb
     best = None
     for tone in (None, 1000.0, 1200.0):        # taşıyıcı anahtarlama | WWV (1000 Hz) | WWVH (1200 Hz) tikleri
         prof_, _, _ = pulse.fold_profile(d, period, nb, tone=tone)
-        t_, snr_, q_ = pulse.leading_edge(prof_, period, 0.5, search=search)
-        if t_ is not None and (best is None or snr_ > 1.5 * best[2]): best = (prof_, t_, snr_, q_)
+        sm_ = gaussian_filter1d(prof_, 100e-6 / dt, mode='wrap')
+        t_, snr_, q_ = pulse.leading_edge(sm_, period, 0.5, smooth=1, search=search)
+        if t_ is not None and (best is None or snr_ > 1.5 * best[2]): best = (prof_, t_, snr_, q_, tone)
         if tone is None and best is not None and best[2] >= 15: break   # zarf darbesi net → ton moduna gerek yok
     if best is None: return [], 0.0
-    prof, t50, snr, q = best
-    if t50 is None: return [], snr
-    k = np.convolve(np.r_[q[-8:], q, q[:8]], np.hanning(9) / np.hanning(9).sum(), 'same')[8:-8]
-    dq = np.gradient(k)
-    dt = period / nb
+    prof, t50, snr, q, tone = best
+    if tone is not None:
+        # Ton darbeleri (WWV tiki) için eski kaba ölçek daha iyi çıktı (kıyas: 63 km vs 139 km) → 50 µs kutu + 450 µs pencere
+        return _mode_peaks_coarse(d, period, rel, win, search, tone)
+    lo_, hi_ = np.percentile(prof, 10), np.percentile(prof, 97)
+    qq = (prof - lo_) / (hi_ - lo_ + 1e-12)
+    dq = np.gradient(gaussian_filter1d(qq, EDGE_SIGMA_US * 1e-6 / dt, mode='wrap'))
     i50 = int(t50 / dt)
     lo, hi = i50 + int(win[0] / dt), i50 + int(win[1] / dt)
     if search is not None: lo = max(lo, int(search[0] / dt) - 2)
     idx = np.arange(lo, hi) % nb
     seg = dq[idx]
-    pk, pr = signal.find_peaks(seg, height=rel * seg.max(), distance=int(0.25e-3 / dt))
+    pk, _ = signal.find_peaks(seg, height=rel * seg.max(), distance=max(int(0.25e-3 / dt), 1))
     out = []
     for p in pk:
-        # parabolik alt-bin
         a, b, c = seg[max(p - 1, 0)], seg[p], seg[min(p + 1, len(seg) - 1)]
         den = a - 2 * b + c; off = 0.5 * (a - c) / den if den != 0 else 0
         out.append(dict(t=float(((idx[p] + off) % nb) * dt), w=float(seg[p] / seg.max())))
@@ -146,6 +173,15 @@ def solve(stations, box, period=0.1, hs=np.arange(180, 361, 10), step=0.25, sigm
             best['rival'] = dict(lat=sols[1]['lat'], lon=sols[1]['lon'], dist_km=d_, dcost=dc)
             best['ambiguous'] = bool(d_ > 100 and dc < 2.0)   # Δχ² < 2: iki konum istatistiksel olarak ayırt edilemiyor
     best['assign'] = _assign(S, tobs, best, modes, sigma, mode_pen)
+    # Belirlenebilirlik: 4 bilinmeyen (enlem, boylam, h, T0). h ön bilgisi 1 sözde-gözlem ekler.
+    n_eff = best.get('n_obs', len(S)) + (1 if h_prior is not None else 0)
+    best['dof'] = n_eff - 4
+    if best.get('rank', 4) < 4 and h_prior is None:
+        best['underdetermined'] = True; best['ambiguous'] = True
+        best['note'] = f"Jacobian rankı {best['rank']} < 4: konum ve iyonosfer yüksekliği birlikte belirlenemiyor"
+    elif best['dof'] < 1:
+        best['no_redundancy'] = True
+        best['note'] = f"fazlalık yok ({n_eff} gözlem, 4 bilinmeyen): sonuç kendi içinde denetlenemez"
     if true is not None:
         best['err_km'] = float(tdoa.gc_km(best['lat'], best['lon'], *true))
     return best
@@ -198,6 +234,10 @@ def _refine(S, tobs, wobs, b, sigma, modes, mode_pen, iters=4):
     if 'last' in dir(): b['rcost'] = float(2 * last.cost / max(len(last.fun), 1))   # alıcı başına normalize ki-kare
     r = last if 'last' in dir() else None
     b.update(lat=float(x[0]), lon=float(x[1]), h=float(x[2]), T0=float(x[3]))
+    if r is not None:
+        J = r.jac; b['n_obs'] = int(J.shape[0])
+        b['rank'] = int(np.linalg.matrix_rank(J, tol=1e-6 * (np.abs(J).max() + 1e-30)))
+        b['dof'] = int(J.shape[0]) - 4          # bilinmeyenler: enlem, boylam, h, T0
     # belirsizlik: Jacobian'dan kovaryans (σ ölçülen artıklarla ölçeklenir)
     try:
         J = r.jac; res = r.fun

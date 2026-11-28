@@ -74,6 +74,8 @@ Data (not in git): `data/` (recordings, `validation.jsonl`, `residuals.jsonl`, `
 - KiwiSDR processing delay (28.9 ms) is common to all Kiwis; inter-receiver offsets come from GPS fix rate / firmware / mode → DCF77 calibration.
 - Web-888 timestamps (one sample tested) update once per second with ~0.6 ms jitter → not usable for precise TDoA.
 - Disabled because they made the benchmark worse: Hampel glitch filter (`pulse.HAMPEL`, `audiotdoa.HAMPEL`), instability σ inflation.
+- Pulse edges (carrier-keyed, RWM): 10 µs bins + 150 µs Gaussian derivative filter (synthetic: std 50→19 µs; RWM 8.1→5.5 km). Tone ticks (WWV) keep the coarse 50 µs method (fine filter made WWV 63→139 km).
+- Blind validation: solver and receiver selection never see the true coordinate (search box from receivers / a rough region 150–400 km off the truth); truth is used only for scoring. Test: same estimate with and without `truth.json`.
 - With 5 receivers, 4 unknowns (lat, lon, T0, h) are nearly degenerate → the h prior is essential; rival-solution check catches failures.
 
 ## Listening layer

@@ -23,8 +23,8 @@ for D in sorted(glob.glob((_R + '/data/live_*'))):
     if not T or 'dcf77' in D: continue
     st, data, info = pipeline.load_dir(D)
     if len(st) < 4: continue
-    lats = [s[0] for s in st] + [T[0]]; lons = [s[1] for s in st] + [T[1]]
-    box = [min(lats) - 6, max(lats) + 6, min(lons) - 9, max(lons) + 9]
+    lats = [s[0] for s in st]; lons = [s[1] for s in st]          # gerçek koordinat arama alanına girmez
+    box = pipeline.search_box(lats, lons, wide=True)
     per = pipeline.pulse_period(data)
     if per is None and any(k in (name or '').lower() for k in ('wwv', 'chu', 'bpm')): per = 1.0
     t0 = time.time()

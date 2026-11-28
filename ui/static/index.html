@@ -300,6 +300,8 @@ async function show(name, fresh){
       <p class="lede">${best.model}${best.ellipse?` · %95 güven alanı ${Math.round(best.ellipse.a_km)} × ${Math.round(best.ellipse.b_km)} km`:''}</p>
       <p class="lede">${o.stations.filter(s=>s.ok).length} alıcı · ${o.pairs.filter(p=>p.used).length} çift</p>
       ${best.ambiguous?`<p class="lede" style="color:var(--clay)"><b>Belirsiz:</b> ${Math.round(best.rival.dist_km)} km uzakta neredeyse aynı derecede uyan ikinci bir konum var (Δχ² ${best.rival.dcost.toFixed(1)}). Daha fazla alıcı ya da tekrar ölçüm gerekli.</p>`:''}
+      ${best.note?`<p class="lede" style="color:var(--clay)"><b>Not:</b> ${best.note}</p>`:''}
+      ${(o.notes||[]).map(n=>`<p class="lede muted">${n}</p>`).join('')}
       ${o.stability&&o.stability.unstable?`<p class="lede" style="color:var(--clay)"><b>Ölçüm kararsız:</b> varış anı kayıt boyunca ~${Math.round(o.stability.median_jitter_us)} µs oynuyor.</p>`:''}
       <table style="margin-top:16px"><tr><th>model</th><th class="r">enlem</th><th class="r">boylam</th><th class="r">sapma</th></tr>
       ${o.solutions.filter(s=>!grgn||s.grgn).map(s=>`<tr><td>${s.model}</td><td class="r">${s.lat.toFixed(3)}</td><td class="r">${s.lon.toFixed(3)}</td><td class="r">${s.err_km!=null?s.err_km.toFixed(1)+' km':'—'}</td></tr>`).join('')}</table>`;

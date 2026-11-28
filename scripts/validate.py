@@ -13,6 +13,13 @@ ap.add_argument('--tx', default=''); ap.add_argument('--dir'); ap.add_argument('
 ap.add_argument('--unknown', action='store_true'); ap.add_argument('--secs', type=int, default=60); ap.add_argument('--dmin', type=float, default=150); ap.add_argument('--dmax', type=float, default=2500)
 a = ap.parse_args()
 TRUE = None if a.unknown else (a.lat, a.lon)
+# Kör doğrulama: çözücü ve alıcı seçimi gerçek koordinatı görmez; sahadaki gibi yalnız kaba bir bölge bilinir.
+if a.unknown:
+    REGION = (a.lat, a.lon)
+else:
+    import random, math as _m
+    _r = random.Random(f'{a.name}{a.khz}'); _d = _r.uniform(150, 400) / 111.0; _b = _r.uniform(0, 2 * _m.pi)
+    REGION = (a.lat + _d * _m.cos(_b), a.lon + _d * _m.sin(_b) / max(_m.cos(_m.radians(a.lat)), 0.2))
 
 import fcntl
 _lock = open((_R + '/data/.measure.lock'), 'w')
@@ -21,7 +28,7 @@ if not a.dir:
 if a.dir:
     D = a.dir
 else:
-    ch = select.pick_gdop(a.lat, a.lon, n=a.n, khz=a.khz, dmin=max(a.dmin, 400), dmax=max(a.dmax, 2600))
+    ch = select.pick_gdop(REGION[0], REGION[1], n=a.n, khz=a.khz, dmin=max(a.dmin, 400), dmax=max(a.dmax, 2600))
     seen = set(); sts = []
     for c in ch:
         s = c['station']
@@ -34,8 +41,8 @@ else: json.dump(dict(name=a.tx or a.name, khz=a.khz, guess=[a.lat, a.lon]), open
 
 fcntl.flock(_lock, fcntl.LOCK_UN)
 st, data, info = pipeline.load_dir(D)
-lats = [s[0] for s in st] + [a.lat]; lons = [s[1] for s in st] + [a.lon]
-box = [min(lats) - 6, max(lats) + 6, min(lons) - 9, max(lons) + 9]
+lats = [s[0] for s in st] + [REGION[0]]; lons = [s[1] for s in st] + [REGION[1]]   # gerçek koordinat DEĞİL, kaba bölge
+box = pipeline.search_box(lats, lons, wide=True)
 res = dict(time=os.path.basename(D), tx=a.tx or a.name, khz=a.khz, true=TRUE, n_rx=len(st), methods={})
 
 per = pipeline.pulse_period(data)

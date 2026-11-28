@@ -23,7 +23,7 @@ def read_chunks(fn):
             if cur is not None:
                 blocks.append((cur, a[0::2] + 1j * a[1::2]))
             cur = None
-        pos += size
+        pos += size + (size & 1)          # RIFF: tek uzunluklu parçadan sonra 1 dolgu baytı
     return fs, blocks
 
 def load(fn, max_last=255):

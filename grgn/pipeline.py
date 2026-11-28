@@ -6,6 +6,18 @@ from . import kiwiwav, tdoa
 
 KNOWN = {'dcf77': ('DCF77 Mainflingen', 50.0152, 9.0112), 'rwm': ('RWM Taldom', 56.7333, 37.6633)}
 
+def independent_pairs(meas, n_st):
+    """Çift ölçümlerinin (t_i − t_j) bağımsız sayısı = insidans matrisinin rankı (bağlı alıcı sayısı − 1)."""
+    if not meas: return 0
+    A = np.zeros((len(meas), n_st))
+    for k, (i, j, *_ ) in enumerate(meas): A[k, i] = 1; A[k, j] = -1
+    return int(np.linalg.matrix_rank(A))
+
+def search_box(lats, lons, wide=False):
+    """Arama kutusu: alıcıların (ve kaba bölgenin) çevresi. HF'de verici alıcı ağının dışında olabilir → geniş pay."""
+    ml, mo = (12, 22) if wide else (5, 8)
+    return [max(-85, min(lats) - ml), min(85, max(lats) + ml), min(lons) - mo, max(lons) + mo]
+
 def guess_true(dirname):
     tj = os.path.join(dirname, 'truth.json')
     if os.path.exists(tj):
@@ -69,23 +81,37 @@ def solve(d, bp=(20, 1000), maxlag=0.012, qmin=5.0, win=2.0, box=None, sky=False
     meas = [(i, j, p['dt_us'] * 1e-6, p['sigma_us'] * 1e-6) for (i, j), p in zip(itertools.combinations(range(len(st)), 2), pairs) if p['used']]
     out = dict(dir=os.path.basename(d.rstrip('/')), stations=info, pairs=pairs,
                true=dict(name=true[0], lat=true[1], lon=true[2]) if true else None)
-    if len(meas) < 2:
-        out['error'] = 'yetersiz kaliteli ölçüm'; return out
-    lats = [s[0] for s in st] + ([true[1]] if true else []); lons = [s[1] for s in st] + ([true[2]] if true else [])
-    box = box or [min(lats) - 4, max(lats) + 4, min(lons) - 6, max(lons) + 6]
+    n_ind = independent_pairs(meas, len(st))
+    out['independent_measurements'] = n_ind
+    if n_ind < 2:   # düz model: enlem+boylam (yayın anı çift farkıyla düşer) → en az 2 bağımsız fark
+        out['error'] = f'yetersiz bağımsız ölçüm ({n_ind}); konum belirlenemez'; return out
+    # Arama bölgesi YALNIZ alıcılardan (+ varsa kullanıcının kaba bölgesinden). Gerçek koordinat yalnız puanlamada kullanılır.
+    lats = [s[0] for s in st]; lons = [s[1] for s in st]
+    tg = os.path.join(d, 'target.json')
+    if os.path.exists(tg):
+        g = json.load(open(tg)).get('guess')
+        if g: lats.append(g[0]); lons.append(g[1])
+    box = box or search_box(lats, lons)
     LA, LO, chi2, best = tdoa.grid_search(st, meas, box[:2], box[2:], 0.05)
     f = lambda x: [(tdoa.predicted(x[0], x[1], st, i, j) - dt) / s for i, j, dt, s in meas]
     x = optimize.least_squares(f, best, loss='soft_l1', f_scale=3).x
     sol = [dict(model='düz (yer mesafesi)', lat=float(x[0]), lon=float(x[1]))]
     h = None
-    if sky:
+    if sky and n_ind < 3:   # gök dalgası: enlem, boylam, h → en az 3 bağımsız fark gerekir
+        out.setdefault('notes', []).append(f'gök dalgası (enlem, boylam, h) çözümü atlandı: {n_ind} bağımsız ölçüm < 3 bilinmeyen')
+    if sky and n_ind >= 3:
         def g(v): return [(tdoa.predicted_sky(v[0], v[1], st, i, j, v[2]) - dt) / s for i, j, dt, s in meas]
         cands = []
         for h0 in range(150, 451, 50):
             r = optimize.least_squares(g, [x[0], x[1], h0], bounds=([-90, -180, 90], [90, 180, 600]), loss='soft_l1', f_scale=3)
             cands.append((r.cost, r.x))
         xs = min(cands, key=lambda t: t[0])[1]; h = float(xs[2])
-        sol.append(dict(model=f'gök dalgası (h={h:.0f} km)', lat=float(xs[0]), lon=float(xs[1]), h=h))
+        rr = optimize.least_squares(g, xs, bounds=([-90, -180, 90], [90, 180, 600]))
+        rank = int(np.linalg.matrix_rank(rr.jac, tol=1e-6 * np.abs(rr.jac).max()))
+        if rank >= 3:
+            sol.append(dict(model=f'gök dalgası (h={h:.0f} km)', lat=float(xs[0]), lon=float(xs[1]), h=h))
+        else:
+            out.setdefault('notes', []).append(f'gök dalgası çözümü atlandı: Jacobian rankı {rank} < 3 (h belirlenemiyor)')
     if sky and iono_sd:
         from . import iono as _io
         def hpath(lat, lon, k):  # alıcı k ile verici adayı arasındaki yolun orta noktasında ölçülen hmF2
@@ -111,12 +137,12 @@ def solve(d, bp=(20, 1000), maxlag=0.012, qmin=5.0, win=2.0, box=None, sky=False
                     if snr > 12 and pk: hs_.append(dict(name=nm, lat=la_, lon=lo_, peaks=pk))
                 if len(hs_) >= 4:
                     from . import iono as _io
-                    bb = [min(lats) - 8, max(lats) + 10, min(lons) - 8, max(lons) + 25]
+                    bb = search_box(lats, lons, wide=True)
                     hp = _io.h_prior_for(d, [(x['lat'], x['lon']) for x in hs_])
                     b = hfloc.solve(hs_, bb, period=per, h_prior=hp)
                     out['heat'] = hfloc.heatmap(b)
                     sol.insert(0, dict(model=f'GRGN çok-yollu (h={b["h"]:.0f} km)', lat=b['lat'], lon=b['lon'], h=b['h'],
-                                       ellipse=b.get('ellipse'), rival=b.get('rival'), ambiguous=b.get('ambiguous'), assign=[{k: (float(v) if isinstance(v, (np.floating,)) else v) for k, v in a.items()} for a in b['assign']], grgn=True))
+                                       ellipse=b.get('ellipse'), rival=b.get('rival'), ambiguous=b.get('ambiguous'), note=b.get('note'), dof=b.get('dof'), assign=[{k: (float(v) if isinstance(v, (np.floating,)) else v) for k, v in a.items()} for a in b['assign']], grgn=True))
                     out['pulse_period'] = per
         except Exception as e:
             out['grgn_error'] = str(e)
@@ -136,7 +162,7 @@ def solve(d, bp=(20, 1000), maxlag=0.012, qmin=5.0, win=2.0, box=None, sky=False
                 refh = [c for c in good if c.get('ref')][0].get('host')
                 if B: bias.apply(good, B, ref_host=refh)
                 from . import iono as _io, stability
-                bb = [min(lats) - 8, max(lats) + 8, min(lons) - 10, max(lons) + 10]
+                bb = search_box(lats, lons, wide=True)
                 hp = _io.h_prior_for(d, [(x['lat'], x['lon']) for x in good])
                 b = hfloc.solve(good, bb, period=1.0, h_prior=hp)
                 U = hfloc.uncertainty(good, bb, period=1.0, base=b)
@@ -144,7 +170,7 @@ def solve(d, bp=(20, 1000), maxlag=0.012, qmin=5.0, win=2.0, box=None, sky=False
                 try: out['stability'] = stability.apply(good, stability.audio_jitter(raw_st, raw_data, r_))
                 except Exception: pass
                 sol.insert(0, dict(model=f'GRGN ses çok-yollu (h={b["h"]:.0f} km)', lat=b['lat'], lon=b['lon'], h=b['h'], grgn=True,
-                                   r95_km=U['r95_km'], critical=U['critical'], rival=b.get('rival'), ambiguous=b.get('ambiguous'),
+                                   r95_km=U['r95_km'], critical=U['critical'], rival=b.get('rival'), ambiguous=b.get('ambiguous'), note=b.get('note'), dof=b.get('dof'),
                                    ellipse=dict(a_km=U['r95_km'], b_km=U['r95_km'], az_deg=0),
                                    assign=[{k: (float(v) if isinstance(v, np.floating) else v) for k, v in a.items()} for a in b['assign']]))
         except Exception as e:
@@ -175,11 +201,26 @@ def pulse_period(data):
 def station_bias(ref_result, sky_h=None):
     """Konumu bilinen bir kayıttan alıcı başına gecikme sapması b_i [µs] (Σb=0 kısıtıyla en küçük kareler).
     ölçülen_ij - teorik_ij ≈ b_i - b_j"""
-    names = [s['name'] for s in ref_result['stations'] if s.get('ok')]
+    ok = {s['name'] for s in ref_result['stations'] if s.get('ok')}
+    used = [p for p in ref_result['pairs'] if p.get('used') and p['a'] in ok and p['b'] in ok and 'true_us' in p]
+    # yalnız kabul edilmiş çiftlerle birbirine bağlanan en büyük bileşen (bağlantısız alıcıya ortak gecikme yayımlanmaz)
+    adj = {}
+    for p in used: adj.setdefault(p['a'], set()).add(p['b']); adj.setdefault(p['b'], set()).add(p['a'])
+    comps, seen = [], set()
+    for n0 in adj:
+        if n0 in seen: continue
+        stack, comp = [n0], set()
+        while stack:
+            n = stack.pop()
+            if n in comp: continue
+            comp.add(n); stack.extend(adj[n] - comp)
+        seen |= comp; comps.append(comp)
+    if not comps: return {}
+    names = sorted(max(comps, key=len))
     idx = {n: k for k, n in enumerate(names)}
     rows, rhs = [], []
-    for p in ref_result['pairs']:
-        if p['a'] in idx and p['b'] in idx and 'true_us' in p:
+    for p in used:
+        if p['a'] in idx and p['b'] in idx:
             r = np.zeros(len(names)); r[idx[p['a']]] = 1; r[idx[p['b']]] = -1
             rows.append(r); rhs.append(p['dt_us'] - p['true_us'])
     rows.append(np.ones(len(names))); rhs.append(0.0)
