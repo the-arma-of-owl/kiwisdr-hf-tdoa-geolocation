@@ -1,0 +1,40 @@
+#!/bin/bash
+# GRGN tek giriş noktası (insanlar ve AI agent'ları için). Ayrıntı: AGENTS.md
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
+PY="$ROOT/.venv/bin/python"; [ -x "$PY" ] || PY=python3
+cmd="$1"; shift || true
+case "$cmd" in
+  setup)     # ilk kurulum: sanal ortam, bağımlılıklar, kiwiclient, ilk veriler
+             [ -x "$ROOT/.venv/bin/python" ] || python3 -m venv "$ROOT/.venv"
+             "$ROOT/.venv/bin/pip" install -q -r "$ROOT/requirements.txt" || exit 1
+             mkdir -p "$ROOT/vendor"
+             [ -d "$ROOT/vendor/kiwiclient" ] || git clone -q --depth 1 https://github.com/jks-prv/kiwiclient.git "$ROOT/vendor/kiwiclient"
+             [ -d "$ROOT/vendor/TDoA" ] || git clone -q --depth 1 https://github.com/hcab14/TDoA.git "$ROOT/vendor/TDoA"
+             for t in multimon-ng minimodem; do command -v $t >/dev/null || echo "isteğe bağlı: '$t' kurulu değil (çözücüler için)"; done
+             exec "$ROOT/.venv/bin/python" -I -W ignore grgn/doctor.py --fix ;;
+  doctor)    exec "$PY" -I -W ignore grgn/doctor.py "$@" ;;                         # sağlık + güncellik (--fix --tests --upgrade --json)
+  serve)     exec "$PY" -I -W ignore ui/app.py ;;                                   # arayüz http://127.0.0.1:8765
+  mcp)       exec "$PY" -I -W ignore grgn/mcp_server.py "$@" ;;                     # MCP sunucusu (stdio)
+  test)      exec "$PY" -I -W ignore tests/test_regression.py ;;
+  bench)     exec "$PY" -I -W ignore scripts/benchmark.py --joint --bias --hprior "$@" ;;
+  validate)  exec "$PY" -I -W ignore scripts/validate.py "$@" ;;                    # bilinen verici ölç+çöz (--name --khz --lat --lon --tx)
+  locate)    exec "$PY" -I -W ignore scripts/validate.py --unknown "$@" ;;          # bilinmeyen verici (--khz --lat --lon = yaklaşık bölge)
+  campaign)  exec "$PY" -I -W ignore scripts/campaign.py "$@" ;;
+  dcfcal)    exec "$PY" -I -W ignore scripts/dcf_calibrate.py "$@" ;;
+  onair)     exec "$PY" -I -W ignore -c "import sys;sys.path.insert(0,'$ROOT');from grgn import transmitters as T;k=float(sys.argv[1]) if len(sys.argv)>1 else None;[print(r['khz'],r['station'],'|',r['site_name'],r['lat'],r['lon'],r['start'],r['end'],'hassas' if r.get('precise') else '') for r in (T.on_air(khz=k,tol=3) if k else T.on_air())[:60]]" "$@" ;;
+  refresh)   exec "$PY" -I -W ignore grgn/doctor.py --fix ;;
+  *) cat <<USAGE
+grgn <komut>
+  setup                                             ilk kurulum (venv, bağımlılıklar, kiwiclient, veriler)
+  doctor [--fix] [--tests] [--upgrade] [--json]   sağlık, veri tazeliği, yukarı akış güncellikleri
+  serve                                             arayüz (http://127.0.0.1:8765)
+  mcp                                               MCP sunucusu (stdio) — AI istemcileri için
+  test | bench                                      gerileme testleri | kıyas (bilinen kayıtlar)
+  validate --name N --khz F --lat A --lon B --tx T  bilinen verici: kaydet + çöz + kütüğe yaz
+  locate --name N --khz F --lat A --lon B           bilinmeyen verici (A,B = yaklaşık bölge)
+  onair [kHz]                                       şu an yayındaki konumu bilinen vericiler
+  campaign --until HH:MM --every M | dcfcal         doğrulama kampanyası | DCF77 alıcı kalibrasyonu
+  refresh                                           eski verileri yenile (doctor --fix)
+USAGE
+  ;;
+esac

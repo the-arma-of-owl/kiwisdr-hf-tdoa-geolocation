@@ -1,0 +1,6 @@
+numpy>=2.0
+scipy>=1.13
+flask>=3.0
+matplotlib>=3.8
+PyIRI>=0.1.7        # International Reference Ionosphere (global ionosphere)
+mcp>=2.0            # optional: MCP server for AI agents

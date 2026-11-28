@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+data/
+data_failed/
+data_iono/
+data_receivers/raw/
+data_tx/raw/
+vendor/
+*.wav
+data_receivers/
+data_tx/
+docs/*.png

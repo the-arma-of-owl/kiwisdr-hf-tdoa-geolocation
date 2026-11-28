@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "grgn": { "command": "./bin/grgn", "args": ["mcp"] }
+  }
+}
